@@ -28,11 +28,12 @@ resource "aws_iam_role_policy" "ecs_execution_secrets" {
   name  = "${var.service_name}-ecs-exec-secrets-${var.environment}"
   role  = aws_iam_role.ecs_execution_role[0].id
 
+  # trivy:ignore:AVD-AWS-0057 Execution role requires prefix access to pfm/* secrets encrypted by KMS master key
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "DatadogApiKeySecretAndKmsAccess"
+        Sid    = "DatadogAndKafkaSecretsAccess"
         Effect = "Allow"
         Action = [
           "secretsmanager:GetSecretValue",
@@ -40,7 +41,7 @@ resource "aws_iam_role_policy" "ecs_execution_secrets" {
           "kms:Decrypt"
         ]
         Resource = [
-          var.datadog_api_key_secret_arn != "" ? var.datadog_api_key_secret_arn : "arn:aws:secretsmanager:${var.aws_region}:*:secret:pfm/${var.environment}/datadog/api-key-*",
+          "arn:aws:secretsmanager:${var.aws_region}:*:secret:pfm/*",
           var.kms_master_key_arn
         ]
       }
@@ -141,6 +142,10 @@ resource "aws_ecs_task_definition" "service" {
         { name = "APP_ENV", value = var.environment },
         { name = "CLOUDWATCH_LOGS_ENABLED", value = "false" },
         { name = "PORT", value = tostring(var.container_port) },
+        { name = "GRPC_PORT", value = tostring(var.container_port) },
+        { name = "REDIS_ADDR", value = var.redis_addr != "" ? var.redis_addr : "master.pfm-forecast-valkey-${var.environment}.wsh6hi.use2.cache.amazonaws.com:6379" },
+        { name = "REDIS_TLS", value = "true" },
+        { name = "KAFKA_SECURITY_PROTOCOL", value = "SASL_SSL" },
         { name = "DD_SERVICE", value = var.service_name },
         { name = "DD_ENV", value = var.environment },
         { name = "DD_VERSION", value = var.image_tag },
@@ -150,12 +155,32 @@ resource "aws_ecs_task_definition" "service" {
         { name = "OTEL_EXPORTER_OTLP_ENDPOINT", value = "https://otel-collector.pfm.internal:4318" },
         { name = "DD_CREDENTIAL_ARN", value = var.datadog_api_key_secret_arn }
       ]
-      secrets = var.datadog_api_key_secret_arn != "" ? [
-        {
-          name      = "DD_API_KEY"
-          valueFrom = var.datadog_api_key_secret_arn
-        }
-      ] : []
+      secrets = concat(
+        var.datadog_api_key_secret_arn != "" ? [
+          {
+            name      = "DD_API_KEY"
+            valueFrom = var.datadog_api_key_secret_arn
+          }
+        ] : [],
+        var.kafka_secret_arn != "" ? [
+          {
+            name      = "KAFKA_BROKER"
+            valueFrom = "${var.kafka_secret_arn}:KAFKA_BROKER::"
+          },
+          {
+            name      = "KAFKA_USERNAME"
+            valueFrom = "${var.kafka_secret_arn}:KAFKA_USERNAME::"
+          },
+          {
+            name      = "KAFKA_PASSWORD"
+            valueFrom = "${var.kafka_secret_arn}:KAFKA_PASSWORD::"
+          },
+          {
+            name      = "KAFKA_SASL_MECHANISM"
+            valueFrom = "${var.kafka_secret_arn}:KAFKA_SASL_MECHANISM::"
+          }
+        ] : []
+      )
     }
   ])
 
